@@ -538,3 +538,42 @@ def test_import_is_blocked_for_a_locked_quarter(ctx) -> None:
     )
 
     assert response.status_code == 409
+
+
+def test_staff_weight_variance_exact_three_percent_boundary(ctx) -> None:
+    # BKK-RC-001 staff weight is 20.0 kg: 20.60 kg is +3.0% (Verified), 20.61 kg is +3.05% (Warning)
+    exact_limit = "BKK-RC-001,20.60,3.6,8.0,4.0,2.0,1.0,2.0"
+    over_limit = "BKK-RC-001,20.61,3.61,8.0,4.0,2.0,1.0,2.0"
+
+    (ok_row,) = ctx.parse_csv(exact_limit).json()["rows"]
+    assert ok_row["status"] == "Verified"
+    assert ok_row["warnings"] == []
+
+    (warn_row,) = ctx.parse_csv(over_limit).json()["rows"]
+    assert warn_row["status"] == "Warning"
+    assert warn_row["warnings"] == [
+        "Received weight differs from the staff weight by more than 3% (+0.61 kg)."
+    ]
+
+
+def test_parse_accepts_header_aliases_and_mixed_case(ctx) -> None:
+    alias_header = (
+        "Bin-Code,Reported Weight Kg,Resold Kg,Recycled Fiber Kg,"
+        "Downcycled Kg,Exported Kg,Landfilled Kg,Energy Recovery Kg"
+    )
+    response = ctx.parse_csv(f"BKK-RC-001,{WEIGHTS}", header=alias_header)
+
+    assert response.status_code == 200
+    (row,) = response.json()["rows"]
+    assert row["status"] == "Verified"
+    assert row["bin_id"] == "BKK-RC-001"
+
+
+def test_parse_rejects_corrupted_xlsx_and_unsupported_extensions(ctx) -> None:
+    bad_xlsx = ctx.parse_file("broken.xlsx", b"not-a-valid-zip-archive")
+    assert bad_xlsx.status_code == 422
+    assert bad_xlsx.json()["detail"] == "Invalid XLSX spreadsheet file."
+
+    bad_ext = ctx.parse_file("report.txt", b"bin_id,received_kg\nBKK-RC-001,20\n")
+    assert bad_ext.status_code == 422
+    assert bad_ext.json()["detail"] == "Unsupported format. Please upload a .csv or .xlsx file."
