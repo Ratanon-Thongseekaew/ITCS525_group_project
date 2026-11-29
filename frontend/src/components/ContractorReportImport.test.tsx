@@ -205,3 +205,21 @@ test('staff accounts cannot import reports', async () => {
   ).toBeInTheDocument()
   expect(parseMock).not.toHaveBeenCalled()
 })
+
+test('clears stale validation errors when report month or contractor changes', async () => {
+  session.user = user('staff')
+  renderImport()
+  await screen.findByText('GreenLoop Partner')
+
+  const file = new File(['bin_id\n'], 'report.csv', { type: 'text/csv' })
+  fireEvent.change(screen.getByLabelText('Contractor report file'), { target: { files: [file] } })
+
+  expect(
+    await screen.findByText('Sign in as a manager or admin to import reports.'),
+  ).toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText('Report Month'), { target: { value: '2026-09' } })
+  expect(
+    screen.queryByText('Sign in as a manager or admin to import reports.'),
+  ).not.toBeInTheDocument()
+})
