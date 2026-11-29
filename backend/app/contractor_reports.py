@@ -447,7 +447,12 @@ def _require_contractor(session: Session, contractor_id: int) -> Contractor:
 # --- Endpoints ------------------------------------------------------------------------------
 
 
-@router.get("/options", response_model=ContractorReportOptionsResponse)
+@router.get(
+    "/options",
+    response_model=ContractorReportOptionsResponse,
+    summary="List active contractors for monthly report import",
+    description="Returns active sorting contractors available for manager CSV/XLSX uploads.",
+)
 def get_import_options(session: SessionDependency) -> ContractorReportOptionsResponse:
     contractors = session.exec(
         select(Contractor).where(Contractor.is_active).order_by(Contractor.name)
@@ -457,7 +462,15 @@ def get_import_options(session: SessionDependency) -> ContractorReportOptionsRes
     )
 
 
-@router.post("/parse-and-validate", response_model=ContractorReportFileParseResponse)
+@router.post(
+    "/parse-and-validate",
+    response_model=ContractorReportFileParseResponse,
+    summary="Parse and validate a contractor CSV/XLSX report",
+    description=(
+        "Validates required columns, bin existence, contractor ownership, pickup month, "
+        "mass balance, and the +/- 3% staff pickup weight variance threshold without saving."
+    ),
+)
 def parse_and_validate_file(
     request: ContractorReportFileParseRequest,
     user: ManagementUser,
@@ -571,7 +584,16 @@ def _build_parsed_row(
     )
 
 
-@router.post("/import", response_model=ContractorReportImportResponse, status_code=201)
+@router.post(
+    "/import",
+    response_model=ContractorReportImportResponse,
+    status_code=201,
+    summary="Commit validated contractor report rows to database",
+    description=(
+        "Re-validates submitted rows, enforces EPR quarter locking, records the signed-in "
+        "manager as uploader, and persists disposition entries grouped by sorting site."
+    ),
+)
 def import_contractor_report(
     payload: ContractorReportImportRequest,
     user: ManagementUser,
