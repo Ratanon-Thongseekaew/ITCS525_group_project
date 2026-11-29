@@ -195,9 +195,15 @@ export default function ContractorReportImport() {
                 label: item.name,
               }))}
               contractor={contractorId === null ? '' : String(contractorId)}
-              onContractorChange={(value) => setContractorId(Number(value))}
+              onContractorChange={(value) => {
+                setContractorId(Number(value))
+                setValidationError(null)
+              }}
               reportMonth={reportMonth}
-              onReportMonthChange={setReportMonth}
+              onReportMonthChange={(value) => {
+                setReportMonth(value)
+                setValidationError(null)
+              }}
               isProcessing={isProcessing}
               error={validationError ?? contractorsError}
               onFileSelected={(file) => void handleFileSelected(file)}
@@ -237,6 +243,10 @@ export default function ContractorReportImport() {
               onViewDashboard={() => navigate('/manager/compliance-dashboard')}
               onImportAnother={() => {
                 setImportResult(null)
+                setValidatedRows([])
+                setUploadedFileName(null)
+                setValidationError(null)
+                setSaveError(null)
                 setStep(1)
               }}
             />
