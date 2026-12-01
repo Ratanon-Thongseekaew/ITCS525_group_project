@@ -219,10 +219,16 @@ def check_database_target(url: URL, *, allow_remote: bool) -> None:
 
 
 class _Seeder:
-    def __init__(self, session: Session, today: date, password: str) -> None:
+    def __init__(
+        self, session: Session, today: date, password: str, now: datetime | None = None
+    ) -> None:
         self.session = session
         self.today = today
+        # Today's records end at 17:00, but never later than the real time, so a morning seed
+        # doesn't create pickups or garments in the future.
         self.now = _local(today, 17)
+        if now is not None:
+            self.now = min(self.now, now.astimezone(UTC))  # Stored timestamps are UTC
         self.password = password
         self.rng = random.Random(2026)
         self.data = DemoData(today=today, password=password)
@@ -544,7 +550,11 @@ class _Seeder:
             handoff = self._handoff(
                 store,
                 picked,
-                min(_local(day(last - 3), 10), self.now),
+                # Early in the month both dates clamp to the 1st; keep pickup after ready.
+                min(
+                    max(_local(day(last - 3), 10), picked.ready_at + timedelta(minutes=30)),
+                    self.now,
+                ),
                 driver_factor=factor,
             )
             if code == "KKC":
@@ -635,12 +645,21 @@ def _disposition_weights(total: Decimal) -> list[tuple[DispositionCategory, Deci
     return weights
 
 
-def seed_demo_data(session: Session, today: date, *, password: str | None = None) -> DemoData:
-    """Delete all application rows, then load the demo data relative to ``today``."""
+def seed_demo_data(
+    session: Session,
+    today: date,
+    *,
+    password: str | None = None,
+    now: datetime | None = None,
+) -> DemoData:
+    """Delete all application rows, then load the demo data relative to ``today``.
+
+    ``now`` (the real time, timezone-aware) keeps today's timestamps from landing in the future.
+    """
 
     reset_database(session)
     seeder = _Seeder(
-        session, today, password or os.getenv("DEMO_PASSWORD") or DEFAULT_DEMO_PASSWORD
+        session, today, password or os.getenv("DEMO_PASSWORD") or DEFAULT_DEMO_PASSWORD, now
     )
     seeder.people_and_places()
     seeder.history()
@@ -679,21 +698,27 @@ def _row(bin_code: str, received: Decimal | str, categorized: Decimal | None = N
 def write_demo_reports(
     session: Session, today: date, directory: Path = DEMO_REPORTS_DIR
 ) -> list[Path]:
-    """Write contractor report CSVs for last month that show every import outcome."""
+    """Write two GreenLoop report CSVs for last month's unreported Bangkok and Khon Kaen bins.
+
+    The first file is clean: every row is verified, so it imports as is. The second shows every
+    import outcome (verified, warning and error rows); its errors mean it can't be saved.
+    """
 
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob("*.csv"):
         old.unlink()
     month = month_start(today, -1)
+    greenloop = CONTRACTORS["greenloop"][0]
+    name = f"{_slug(greenloop)}-{month:%Y-%m}"
+    unreported = _last_month_handoffs(session, today, greenloop)  # Ordered by bin code
+    circular = _last_month_handoffs(session, today, CONTRACTORS["circular"][0])
     files: list[Path] = []
 
-    # GreenLoop's last-month bins (BKK, KKC) aren't reported yet: verified, flagged, rejected.
-    greenloop = CONTRACTORS["greenloop"][0]
-    unreported = _last_month_handoffs(session, today, greenloop)
-    circular = _last_month_handoffs(session, today, CONTRACTORS["circular"][0])
-    (bkk_1, h_bkk_1), (bkk_2, h_bkk_2), (kkc_1, h_kkc_1), (kkc_2, h_kkc_2) = sorted(
-        unreported, key=lambda pair: pair[0].code
-    )[:4]
+    # Each bin as the driver weighed it, fully categorized: no errors or warnings.
+    rows = [_row(bin_record.code, handoff.driver_weight_kg) for bin_record, handoff in unreported]
+    files.append(_write_csv(directory / f"{name}.csv", rows))
+
+    (bkk_1, h_bkk_1), (bkk_2, h_bkk_2), (kkc_1, h_kkc_1), (kkc_2, h_kkc_2) = unreported[:4]
     off_by_five = (h_kkc_1.staff_weight_kg * Decimal("0.95")).quantize(KG)
     rows = [
         _row(bkk_1.code, h_bkk_1.driver_weight_kg),  # Verified
@@ -705,12 +730,7 @@ def write_demo_reports(
         _row(circular[0][0].code, circular[0][1].driver_weight_kg),  # Another contractor's bin
         _row(kkc_2.code.replace("KKC", "HKT", 1), "abc"),  # Not a number
     ]
-    files.append(_write_csv(directory / f"{_slug(greenloop)}-{month:%Y-%m}.csv", rows))
-
-    # Circular Fibre's last-month bins are already reported: re-importing flags and replaces.
-    circular_name = CONTRACTORS["circular"][0]
-    rows = [_row(bin_record.code, handoff.driver_weight_kg) for bin_record, handoff in circular]
-    files.append(_write_csv(directory / f"{_slug(circular_name)}-{month:%Y-%m}.csv", rows))
+    files.append(_write_csv(directory / f"{name}-with-errors.csv", rows))
     return files
 
 
@@ -738,18 +758,27 @@ def main(argv: list[str] | None = None) -> None:
         if answer.strip().lower() != "yes":
             sys.exit("Cancelled; nothing was changed.")
 
-    today = date.today()
+    # The stores' local date, not the machine's: Docker containers run on UTC, which is still
+    # the previous day (and on the 1st, the previous month) until 07:00 in Thailand.
+    now = datetime.now(LOCAL_TZ)
+    today = now.date()
     with Session(get_engine()) as session:
-        data = seed_demo_data(session, today)
-        files = write_demo_reports(session, today)
+        data = seed_demo_data(session, today, now=now)
+        try:
+            files = write_demo_reports(session, today)
+        except OSError as error:
+            # The data is loaded; a folder Docker can't write to shouldn't fail the whole seed.
+            print(f"Warning: couldn't write the demo report files ({error}).", file=sys.stderr)
+            files = []
 
     print(f"Demo data loaded into {target} (12 months to {month_start(today, -1):%B %Y}).")
     print(f"\nDemo accounts (password: {data.password}):")
     for username, role, stores in data.accounts:
         print(f"  {username:<28} {role:<8} {stores}")
-    print("\nContractor report files for the import demo:")
-    for path in files:
-        print(f"  {path.relative_to(REPOSITORY_ROOT)}")
+    if files:
+        print("\nContractor report files for the import demo:")
+        for path in files:
+            print(f"  {path.relative_to(REPOSITORY_ROOT)}")
 
 
 if __name__ == "__main__":

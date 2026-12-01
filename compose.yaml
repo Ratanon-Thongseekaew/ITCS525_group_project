@@ -81,6 +81,9 @@ services:
         else
           echo "Demo data seed skipped (SEED_DEMO_DATA=$${SEED_DEMO_DATA}).";
         fi
+    volumes:
+      # Write the import demo CSVs to the host, so they're ready to upload.
+      - ./backend/demo_reports:/workspace/backend/demo_reports
     depends_on:
       mysql:
         condition: service_healthy
