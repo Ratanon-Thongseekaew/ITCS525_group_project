@@ -24,6 +24,7 @@ from app.models import (
 )
 from seed import (
     DEFAULT_DEMO_PASSWORD,
+    LOCAL_TZ,
     check_database_target,
     seed_demo_data,
     write_demo_reports,
@@ -150,9 +151,12 @@ def test_demo_report_files_show_every_import_outcome(client, demo_engine, tmp_pa
         contractors = {c.name: c.id for c in session.exec(select(Contractor)).all()}
 
     names = sorted(path.name for path in files)
-    assert names == ["circular-fibre-co-2026-10.csv", "greenloop-recycling-2026-10.csv"]
+    assert names == [
+        "greenloop-recycling-2026-10-with-errors.csv",
+        "greenloop-recycling-2026-10.csv",
+    ]
 
-    def parse(name: str, contractor: str) -> list[dict]:
+    def parse(name: str, contractor: str = "GreenLoop Recycling") -> list[dict]:
         import base64
 
         response = client.post(
@@ -168,7 +172,11 @@ def test_demo_report_files_show_every_import_outcome(client, demo_engine, tmp_pa
         assert response.status_code == 200, response.text
         return response.json()["rows"]
 
-    greenloop = parse("greenloop-recycling-2026-10.csv", "GreenLoop Recycling")
+    clean = parse("greenloop-recycling-2026-10.csv")
+    assert len(clean) == 4
+    assert all(row["status"] == "Verified" and not row["warnings"] for row in clean)
+
+    greenloop = parse("greenloop-recycling-2026-10-with-errors.csv")
     assert [row["status"] for row in greenloop] == [
         "Verified",
         "Warning",
@@ -185,10 +193,6 @@ def test_demo_report_files_show_every_import_outcome(client, demo_engine, tmp_pa
     assert "was not found" in greenloop[5]["errors"][0]
     assert "handed off to Circular Fibre Co." in greenloop[6]["errors"][-1]
     assert "is not a number" in " ".join(greenloop[7]["errors"])
-
-    circular = parse("circular-fibre-co-2026-10.csv", "Circular Fibre Co.")
-    assert {row["status"] for row in circular} == {"Warning"}
-    assert all(row["warnings"][-1].startswith("Already reported") for row in circular)
 
 
 @pytest.mark.parametrize(
@@ -208,3 +212,38 @@ def test_reset_refuses_remote_databases_unless_allowed(url, allow_remote, allowe
     else:
         with pytest.raises(SystemExit, match="Refusing to reset"):
             check_database_target(make_url(url), allow_remote=allow_remote)
+
+
+@pytest.mark.parametrize("day", [1, 2, 3, 4, 5])
+def test_seed_works_early_in_the_month(day) -> None:
+    """This month's bins are dated a few days back; on the 1st to 4th that used to crash."""
+
+    engine = memory_engine()
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_demo_data(session, date(2026, 12, day))
+        pickups = session.exec(select(Bin, Handoff).join(Handoff, Handoff.bin_id == Bin.id)).all()
+
+    assert pickups
+    assert all(handoff.picked_up_at >= bin_record.ready_at for bin_record, handoff in pickups)
+
+
+def test_morning_seed_creates_nothing_after_the_real_time() -> None:
+    now = datetime(2026, 12, 1, 8, 30, tzinfo=LOCAL_TZ)
+    engine = memory_engine()
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_demo_data(session, now.date(), now=now)
+        latest = [
+            session.exec(select(func.max(column))).one()
+            for column in (
+                GarmentRecord.received_at,
+                Bin.ready_at,
+                Bin.closed_at,
+                Handoff.picked_up_at,
+                Handoff.approved_at,
+            )
+        ]
+
+    # SQLite drops the timezone; the seed stores UTC.
+    assert max(latest) <= now.astimezone(UTC).replace(tzinfo=None)

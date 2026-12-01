@@ -171,8 +171,10 @@ refuses databases that aren't local unless you pass `--allow-remote`. The data:
   waiting for pickup, picked-up, disputed, and approved handoffs, and resale bins
   waiting for Direct Resale.
 - Contractor report files for the import demo, written to
-  `backend/demo_reports/` (ignored by Git). The GreenLoop file has verified,
-  flagged, and rejected rows; the Circular Fibre file re-imports reported bins.
+  `backend/demo_reports/` (ignored by Git), also when seeded through Docker. Both
+  cover last month's GreenLoop bins: the plain file has only verified rows and
+  imports as is, and the `-with-errors` file shows verified, flagged, and
+  rejected rows.
 
 Every demo account uses one shared password, `TextileDemo2026!`, or
 `DEMO_PASSWORD` if set. The password is public, so these accounts are for local
