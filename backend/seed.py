@@ -189,7 +189,7 @@ def _local(day: date, hour: int, minute: int = 0) -> datetime:
 
 
 def _day(month: date, day: int) -> date:
-    return month.replace(day=min(day, monthrange(month.year, month.month)[1]))
+    return month.replace(day=max(1, min(day, monthrange(month.year, month.month)[1])))
 
 
 # --- Reset and safety -----------------------------------------------------------------------
